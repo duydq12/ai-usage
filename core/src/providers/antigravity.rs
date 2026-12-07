@@ -1,5 +1,6 @@
 use crate::models::{ModelUsage, PartialModelPricing, TokenCounts, ToolId, ToolUsage};
 use crate::pricing::{calculate_cost_usd, resolve_model_pricing};
+use crate::time_utils::{compute_active_time_ms, parse_iso8601_ms};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -21,6 +22,7 @@ struct FileCache {
     mtime: Option<SystemTime>,
     remainder: String,
     entries: HashMap<String, StepEntry>,
+    timestamps_ms: Vec<u64>,
     last_timestamp: Option<String>,
 }
 
@@ -186,6 +188,7 @@ impl AntigravityProvider {
         &mut self,
         workspace_paths: &[String],
         custom_pricing: &HashMap<String, PartialModelPricing>,
+        idle_cap_ms: u64,
     ) -> ToolUsage {
         let ids = self.find_matching_ids(workspace_paths);
         let tasks: Vec<(PathBuf, Option<FileCache>)> = ids
@@ -208,11 +211,15 @@ impl AntigravityProvider {
         let mut models: HashMap<String, ModelUsage> = HashMap::new();
         let mut sessions: u64 = 0;
         let mut last_updated_at: Option<String> = None;
+        let mut all_timestamps: Vec<u64> = Vec::new();
 
         for (path, cache_opt) in updated {
             let Some(cache) = cache_opt else {
                 continue;
             };
+            if !cache.timestamps_ms.is_empty() {
+                all_timestamps.extend_from_slice(&cache.timestamps_ms);
+            }
             if !cache.entries.is_empty() {
                 sessions += 1;
                 if let Some(ref ts) = cache.last_timestamp {
@@ -247,6 +254,8 @@ impl AntigravityProvider {
             total_cost_usd += m.cost_usd;
         }
 
+        let active_time_ms = compute_active_time_ms(&mut all_timestamps, idle_cap_ms);
+
         ToolUsage {
             tool: ToolId::Antigravity,
             display_name: "Antigravity".to_string(),
@@ -257,6 +266,7 @@ impl AntigravityProvider {
             total_tokens: totals.total(),
             totals,
             total_cost_usd,
+            active_time_ms,
             last_updated_at,
         }
     }
@@ -312,6 +322,7 @@ fn update_transcript_file(path: &Path, existing: Option<FileCache>) -> Option<Fi
             mtime,
             remainder: String::new(),
             entries: HashMap::new(),
+            timestamps_ms: Vec::new(),
             last_timestamp: None,
         },
     };
@@ -355,6 +366,14 @@ fn parse_transcript_line(line: &str, cache: &mut FileCache, idx: usize) {
     let Ok(val) = serde_json::from_str::<Value>(line) else {
         return;
     };
+    if let Some(ts) = val.get("created_at").and_then(|t| t.as_str()) {
+        if let Some(ms) = parse_iso8601_ms(ts) {
+            cache.timestamps_ms.push(ms);
+        }
+        if cache.last_timestamp.as_deref().map_or(true, |cur| ts > cur) {
+            cache.last_timestamp = Some(ts.to_string());
+        }
+    }
     let input = val.get("input_tokens").and_then(|v| v.as_u64());
     let output = val.get("output_tokens").and_then(|v| v.as_u64());
     let cache_read = val.get("cache_read_tokens").and_then(|v| v.as_u64());
@@ -447,7 +466,7 @@ mod tests {
         }
 
         let mut provider = AntigravityProvider::new(Some(tmp.clone()));
-        let usage = provider.get_usage(&[repo.to_string()], &HashMap::new());
+        let usage = provider.get_usage(&[repo.to_string()], &HashMap::new(), 300_000);
         assert_eq!(usage.sessions, 2);
         assert_eq!(usage.totals.input, 1500);
         assert_eq!(usage.totals.cache_read, 2000);

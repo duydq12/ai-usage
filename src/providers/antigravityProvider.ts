@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import {
   calculateCostUsd,
+  computeActiveTimeMs,
   emptyTokenCounts,
   resolveModelPricing,
   sumTokenCounts,
@@ -31,6 +32,7 @@ interface FileCache {
   mtimeMs: number;
   remainder: string;
   entries: Map<string, StepEntry>;
+  timestampsMs: number[];
   lastTimestamp?: string;
 }
 
@@ -48,10 +50,12 @@ export class AntigravityProvider implements UsageProvider {
   private dbCache: { signature: string; rows: ConversationRow[] } | null = null;
   private antigravityDirOverride = '';
   private customPricing: Record<string, Partial<ModelPricing>> = {};
+  private idleCapMs = 5 * 60 * 1000;
 
   public configure(options: {
     antigravityDir?: string;
     customPricing?: Record<string, Partial<ModelPricing>>;
+    idleTimeoutMinutes?: number;
   }): void {
     const nextDir = (options.antigravityDir || '').trim();
     if (nextDir !== this.antigravityDirOverride) {
@@ -60,6 +64,9 @@ export class AntigravityProvider implements UsageProvider {
       this.dbCache = null;
     }
     this.customPricing = options.customPricing ?? {};
+    if (typeof options.idleTimeoutMinutes === 'number' && options.idleTimeoutMinutes >= 1) {
+      this.idleCapMs = options.idleTimeoutMinutes * 60 * 1000;
+    }
   }
 
   private getBaseDir(): string {
@@ -232,6 +239,7 @@ print(json.dumps(rows))
         mtimeMs: stat.mtimeMs,
         remainder: '',
         entries: new Map(),
+        timestampsMs: [],
       };
       this.fileCache.set(filePath, cache);
     }
@@ -284,8 +292,14 @@ print(json.dumps(rows))
     };
 
     const timestamp = typeof obj.created_at === 'string' ? obj.created_at : undefined;
-    if (timestamp && (!cache.lastTimestamp || timestamp > cache.lastTimestamp)) {
-      cache.lastTimestamp = timestamp;
+    if (timestamp) {
+      const ms = Date.parse(timestamp);
+      if (!Number.isNaN(ms)) {
+        cache.timestampsMs.push(ms);
+      }
+      if (!cache.lastTimestamp || timestamp > cache.lastTimestamp) {
+        cache.lastTimestamp = timestamp;
+      }
     }
 
     cache.entries.set(key, { model, tokens, timestamp });
@@ -312,12 +326,17 @@ print(json.dumps(rows))
     const models: Record<string, ModelUsage> = {};
     const totals = emptyTokenCounts();
     let sessionsWithUsage = 0;
+    const allTimestamps: number[] = [];
     let lastUpdatedAt: string | undefined;
 
     for (const id of ids) {
       const transcriptPath = this.getTranscriptPath(id);
       const cache = await this.updateFileCache(transcriptPath);
-      if (!cache || cache.entries.size === 0) continue;
+      if (!cache) continue;
+      if (cache.timestampsMs.length > 0) {
+        allTimestamps.push(...cache.timestampsMs);
+      }
+      if (cache.entries.size === 0) continue;
 
       sessionsWithUsage += 1;
       if (cache.lastTimestamp && (!lastUpdatedAt || cache.lastTimestamp > lastUpdatedAt)) {
@@ -369,6 +388,7 @@ print(json.dumps(rows))
       totals,
       totalTokens: sumTokenCounts(totals),
       totalCostUsd,
+      activeTimeMs: computeActiveTimeMs(allTimestamps, this.idleCapMs),
       lastUpdatedAt,
     };
   }

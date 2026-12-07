@@ -43,9 +43,18 @@ export class UsageTracker implements vscode.Disposable {
     };
     const claudeDir = cfg.get<string>('claudeProjectsDir', '');
     const antigravityDir = cfg.get<string>('antigravityDir', '');
+    const idleTimeoutMinutes = Math.max(1, cfg.get<number>('idleTimeoutMinutes', 5));
 
-    this.claude.configure({ projectsDir: claudeDir, customPricing: mergedPricing });
-    this.antigravity.configure({ antigravityDir, customPricing: mergedPricing });
+    this.claude.configure({
+      projectsDir: claudeDir,
+      customPricing: mergedPricing,
+      idleTimeoutMinutes,
+    });
+    this.antigravity.configure({
+      antigravityDir,
+      customPricing: mergedPricing,
+      idleTimeoutMinutes,
+    });
 
     this.restartPollTimer();
   }
@@ -87,6 +96,7 @@ export class UsageTracker implements vscode.Disposable {
     };
     const claudeDir = cfg.get<string>('claudeProjectsDir', '');
     const antigravityDir = cfg.get<string>('antigravityDir', '');
+    const idleTimeoutMinutes = Math.max(1, cfg.get<number>('idleTimeoutMinutes', 5));
 
     if (this.rustClient.isAvailable()) {
       try {
@@ -97,6 +107,7 @@ export class UsageTracker implements vscode.Disposable {
           enableClaude: enabled.claude,
           enableAntigravity: enabled.antigravity,
           enableCodex: enabled.codex,
+          idleTimeoutMinutes,
           pricing: mergedPricing,
         });
         this.lastSummary = rustSummary;
@@ -128,10 +139,12 @@ export class UsageTracker implements vscode.Disposable {
 
     let totalTokens = 0;
     let totalCostUsd = 0;
+    let activeTimeMs = 0;
     for (const tool of Object.values(tools)) {
       if (tool.enabled) {
         totalTokens += tool.totalTokens;
         totalCostUsd += tool.totalCostUsd;
+        activeTimeMs += tool.activeTimeMs;
       }
     }
 
@@ -140,6 +153,7 @@ export class UsageTracker implements vscode.Disposable {
       tools,
       totalTokens,
       totalCostUsd,
+      activeTimeMs,
       updatedAt: Date.now(),
     };
 
@@ -248,5 +262,6 @@ function disabledTool(tool: ToolId, displayName: string): ToolUsage {
     totals: emptyTokenCounts(),
     totalTokens: 0,
     totalCostUsd: 0,
+    activeTimeMs: 0,
   };
 }

@@ -28,6 +28,7 @@ export class CodexProvider implements UsageProvider {
       totals: emptyTokenCounts(),
       totalTokens: 0,
       totalCostUsd: 0,
+      activeTimeMs: 0,
     };
   }
 

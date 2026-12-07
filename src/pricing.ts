@@ -397,3 +397,30 @@ export function formatUsd(usd: number): string {
   if (usd < 100) return `$${usd.toFixed(2)}`;
   return `$${usd.toFixed(0)}`;
 }
+
+export function formatDuration(ms: number): string {
+  if (!ms || ms < 1000) return '0m';
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hours === 0) return `${mins}m`;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+export function computeActiveTimeMs(
+  timestampsMs: number[],
+  idleCapMs = 5 * 60 * 1000
+): number {
+  if (timestampsMs.length < 2) return 0;
+  const sorted = [...timestampsMs].sort((a, b) => a - b);
+  let total = 0;
+  for (let i = 1; i < sorted.length; i++) {
+    const diff = sorted[i] - sorted[i - 1];
+    if (diff > 0 && diff <= idleCapMs) {
+      total += diff;
+    }
+  }
+  return total;
+}

@@ -9,6 +9,8 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const {
   calculateCostUsd,
+  computeActiveTimeMs,
+  formatDuration,
   formatTokens,
   formatUsd,
   parseRemotePricingCatalog,
@@ -114,13 +116,22 @@ test('sortModelKeysNewestFirst groups by vendor with newest versions first', () 
   ]);
 });
 
-test('formatting helpers format tokens and USD cleanly', () => {
+test('formatting helpers format tokens, duration, and USD cleanly', () => {
   assert.equal(formatTokens(950), '950');
   assert.equal(formatTokens(12500), '12.5K');
   assert.equal(formatTokens(2_450_000), '2.45M');
   assert.equal(formatUsd(0), '$0.00');
   assert.equal(formatUsd(0.0042), '$0.0042');
   assert.equal(formatUsd(1.234), '$1.23');
+  assert.equal(formatDuration(0), '0m');
+  assert.equal(formatDuration(45_000), '45s');
+  assert.equal(formatDuration(5_040_000), '1h 24m');
+
+  const t1 = Date.parse('2026-12-07T10:00:00Z');
+  const t2 = Date.parse('2026-12-07T10:01:30Z');
+  const t3 = Date.parse('2026-12-07T10:20:00Z');
+  const t4 = Date.parse('2026-12-07T10:22:00Z');
+  assert.equal(computeActiveTimeMs([t3, t1, t4, t2], 5 * 60 * 1000), 210_000);
 });
 
 test('ClaudeProvider deduplicates streaming events, includes subagents, and tails incrementally', async () => {

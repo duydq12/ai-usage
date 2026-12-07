@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { formatTokens, formatUsd } from './pricing';
+import { formatDuration, formatTokens, formatUsd } from './pricing';
 import { RepoUsageSummary } from './types';
 
 export class UsageStatusBar implements vscode.Disposable {
@@ -74,14 +74,14 @@ function buildTooltip(summary: RepoUsageSummary): vscode.MarkdownString {
   const repoNames = summary.workspacePaths.map((p) => path.basename(p)).join(', ');
   md.appendMarkdown(`**AI Usage — ${repoNames}**\n\n`);
   md.appendMarkdown(
-    `Total: **${formatTokens(summary.totalTokens)} tokens** (${formatUsd(summary.totalCostUsd)})\n\n`
+    `Total: **${formatTokens(summary.totalTokens)} tokens** (${formatUsd(summary.totalCostUsd)}) · Active: **${formatDuration(summary.activeTimeMs)}**\n\n`
   );
   md.appendMarkdown(`---\n\n`);
 
   for (const tool of Object.values(summary.tools)) {
     if (!tool.enabled) continue;
     md.appendMarkdown(
-      `**${tool.displayName}**: ${formatTokens(tool.totalTokens)} tok · ${formatUsd(tool.totalCostUsd)} _(${tool.sessions} sessions)_\n\n`
+      `**${tool.displayName}**: ${formatTokens(tool.totalTokens)} tok · ${formatUsd(tool.totalCostUsd)} _(${tool.sessions} sessions · ${formatDuration(tool.activeTimeMs)})_\n\n`
     );
 
     const sortedModels = Object.values(tool.models).sort(

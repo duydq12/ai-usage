@@ -18,6 +18,7 @@ pub fn codex_usage(enabled: bool) -> ToolUsage {
         totals: TokenCounts::default(),
         total_tokens: 0,
         total_cost_usd: 0.0,
+        active_time_ms: 0,
         last_updated_at: None,
     }
 }

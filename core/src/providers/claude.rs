@@ -1,5 +1,6 @@
 use crate::models::{ModelUsage, PartialModelPricing, TokenCounts, ToolId, ToolUsage};
 use crate::pricing::{calculate_cost_usd, resolve_model_pricing};
+use crate::time_utils::{compute_active_time_ms, parse_iso8601_ms};
 use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,7 @@ struct FileCache {
     mtime: Option<SystemTime>,
     remainder: String,
     entries: HashMap<String, RequestEntry>,
+    timestamps_ms: Vec<u64>,
     last_timestamp: Option<String>,
 }
 
@@ -99,6 +101,7 @@ impl ClaudeProvider {
         &mut self,
         workspace_paths: &[String],
         custom_pricing: &HashMap<String, PartialModelPricing>,
+        idle_cap_ms: u64,
     ) -> ToolUsage {
         let project_dirs = self.find_matching_project_dirs(workspace_paths);
         let mut all_files: Vec<(PathBuf, bool)> = Vec::new();
@@ -134,11 +137,15 @@ impl ClaudeProvider {
         let mut models: HashMap<String, ModelUsage> = HashMap::new();
         let mut sessions: u64 = 0;
         let mut last_updated_at: Option<String> = None;
+        let mut all_timestamps: Vec<u64> = Vec::new();
 
         for (path, is_top, cache_opt) in updated {
             let Some(cache) = cache_opt else {
                 continue;
             };
+            if !cache.timestamps_ms.is_empty() {
+                all_timestamps.extend_from_slice(&cache.timestamps_ms);
+            }
             if !cache.entries.is_empty() {
                 if is_top {
                     sessions += 1;
@@ -175,6 +182,8 @@ impl ClaudeProvider {
             total_cost_usd += m.cost_usd;
         }
 
+        let active_time_ms = compute_active_time_ms(&mut all_timestamps, idle_cap_ms);
+
         ToolUsage {
             tool: ToolId::Claude,
             display_name: "Claude Code".to_string(),
@@ -185,6 +194,7 @@ impl ClaudeProvider {
             total_tokens: totals.total(),
             totals,
             total_cost_usd,
+            active_time_ms,
             last_updated_at,
         }
     }
@@ -208,6 +218,7 @@ fn update_claude_file(path: &Path, existing: Option<FileCache>) -> Option<FileCa
             mtime,
             remainder: String::new(),
             entries: HashMap::new(),
+            timestamps_ms: Vec::new(),
             last_timestamp: None,
         },
     };
@@ -251,6 +262,14 @@ fn parse_claude_line(line: &str, cache: &mut FileCache, idx: usize) {
     let Ok(val) = serde_json::from_str::<Value>(line) else {
         return;
     };
+    if let Some(ts) = val.get("timestamp").and_then(|t| t.as_str()) {
+        if let Some(ms) = parse_iso8601_ms(ts) {
+            cache.timestamps_ms.push(ms);
+        }
+        if cache.last_timestamp.as_deref().map_or(true, |cur| ts > cur) {
+            cache.last_timestamp = Some(ts.to_string());
+        }
+    }
     let Some(msg) = val.get("message").and_then(|m| m.as_object()) else {
         return;
     };
@@ -339,9 +358,10 @@ mod tests {
 
         let mut provider = ClaudeProvider::new(Some(tmp.clone()));
         let pricing = HashMap::new();
-        let u1 = provider.get_usage(&[repo_path.to_string()], &pricing);
+        let u1 = provider.get_usage(&[repo_path.to_string()], &pricing, 300_000);
         assert_eq!(u1.sessions, 1);
         assert_eq!(u1.total_tokens, 100 + 150 + 1000 + 200 + 75);
+        assert_eq!(u1.active_time_ms, 1000);
 
         let mut f_app = fs::OpenOptions::new().append(true).open(&main_file).unwrap();
         writeln!(
@@ -350,7 +370,7 @@ mod tests {
         )
         .unwrap();
 
-        let u2 = provider.get_usage(&[repo_path.to_string()], &pricing);
+        let u2 = provider.get_usage(&[repo_path.to_string()], &pricing, 300_000);
         assert_eq!(u2.total_tokens, u1.total_tokens + 30);
 
         let _ = fs::remove_dir_all(&tmp);

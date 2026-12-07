@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Added **Active Time** tracking per repository and per tool (idle-gap capped, configurable via `aiUsage.idleTimeoutMinutes`).
+
 ## 0.1.2
 
 - Fixed VSIX packaging in release workflow (`--packagePath` and `.vscodeignore`).

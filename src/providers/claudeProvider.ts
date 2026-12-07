@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   calculateCostUsd,
+  computeActiveTimeMs,
   emptyTokenCounts,
   resolveModelPricing,
   sumTokenCounts,
@@ -26,6 +27,7 @@ interface FileCache {
   mtimeMs: number;
   remainder: string;
   entries: Map<string, RequestEntry>;
+  timestampsMs: number[];
   lastTimestamp?: string;
 }
 
@@ -36,10 +38,12 @@ export class ClaudeProvider implements UsageProvider {
   private readonly fileCache = new Map<string, FileCache>();
   private projectsDirOverride = '';
   private customPricing: Record<string, Partial<ModelPricing>> = {};
+  private idleCapMs = 5 * 60 * 1000;
 
   public configure(options: {
     projectsDir?: string;
     customPricing?: Record<string, Partial<ModelPricing>>;
+    idleTimeoutMinutes?: number;
   }): void {
     const nextDir = (options.projectsDir || '').trim();
     if (nextDir !== this.projectsDirOverride) {
@@ -47,6 +51,9 @@ export class ClaudeProvider implements UsageProvider {
       this.fileCache.clear();
     }
     this.customPricing = options.customPricing ?? {};
+    if (typeof options.idleTimeoutMinutes === 'number' && options.idleTimeoutMinutes >= 1) {
+      this.idleCapMs = options.idleTimeoutMinutes * 60 * 1000;
+    }
   }
 
   private getProjectsDir(): string {
@@ -124,6 +131,7 @@ export class ClaudeProvider implements UsageProvider {
         mtimeMs: stat.mtimeMs,
         remainder: '',
         entries: new Map(),
+        timestampsMs: [],
       };
       this.fileCache.set(filePath, cache);
     }
@@ -174,8 +182,14 @@ export class ClaudeProvider implements UsageProvider {
     };
 
     const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : undefined;
-    if (timestamp && (!cache.lastTimestamp || timestamp > cache.lastTimestamp)) {
-      cache.lastTimestamp = timestamp;
+    if (timestamp) {
+      const ms = Date.parse(timestamp);
+      if (!Number.isNaN(ms)) {
+        cache.timestampsMs.push(ms);
+      }
+      if (!cache.lastTimestamp || timestamp > cache.lastTimestamp) {
+        cache.lastTimestamp = timestamp;
+      }
     }
 
     cache.entries.set(key, { model, tokens, timestamp });
@@ -195,13 +209,18 @@ export class ClaudeProvider implements UsageProvider {
     const models: Record<string, ModelUsage> = {};
     const totals = emptyTokenCounts();
     const sessionFiles = new Set<string>();
+    const allTimestamps: number[] = [];
     let lastUpdatedAt: string | undefined;
 
     for (const dir of projectDirs) {
       const files = await this.collectJsonlFiles(dir);
       for (const file of files) {
         const cache = await this.updateFileCache(file);
-        if (!cache || cache.entries.size === 0) continue;
+        if (!cache) continue;
+        if (cache.timestampsMs.length > 0) {
+          allTimestamps.push(...cache.timestampsMs);
+        }
+        if (cache.entries.size === 0) continue;
 
         // Top-level session files are directly under projectDir; subagents are nested
         const rel = path.relative(dir, file);
@@ -259,6 +278,7 @@ export class ClaudeProvider implements UsageProvider {
       totals,
       totalTokens: sumTokenCounts(totals),
       totalCostUsd,
+      activeTimeMs: computeActiveTimeMs(allTimestamps, this.idleCapMs),
       lastUpdatedAt,
     };
   }

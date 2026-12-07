@@ -57,12 +57,18 @@ struct ServeRequest {
     enable_antigravity: bool,
     #[serde(default)]
     enable_codex: bool,
+    #[serde(default = "default_idle_timeout")]
+    idle_timeout_minutes: u64,
     #[serde(default)]
     pricing: HashMap<String, PartialModelPricing>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_idle_timeout() -> u64 {
+    5
 }
 
 fn disabled_tool(tool: ToolId, display_name: &str) -> ToolUsage {
@@ -76,6 +82,7 @@ fn disabled_tool(tool: ToolId, display_name: &str) -> ToolUsage {
         totals: TokenCounts::default(),
         total_tokens: 0,
         total_cost_usd: 0.0,
+        active_time_ms: 0,
         last_updated_at: None,
     }
 }
@@ -87,6 +94,7 @@ fn compute_summary(
     enable_claude: bool,
     enable_antigravity: bool,
     enable_codex: bool,
+    idle_cap_ms: u64,
     pricing: &HashMap<String, PartialModelPricing>,
 ) -> RepoUsageSummary {
     let mut tools = HashMap::new();
@@ -94,14 +102,14 @@ fn compute_summary(
 
     let claude_res = if enable_claude {
         watch_paths.extend(claude.watch_paths(workspaces));
-        claude.get_usage(workspaces, pricing)
+        claude.get_usage(workspaces, pricing, idle_cap_ms)
     } else {
         disabled_tool(ToolId::Claude, "Claude Code")
     };
 
     let ag_res = if enable_antigravity {
         watch_paths.extend(antigravity.watch_paths(workspaces));
-        antigravity.get_usage(workspaces, pricing)
+        antigravity.get_usage(workspaces, pricing, idle_cap_ms)
     } else {
         disabled_tool(ToolId::Antigravity, "Antigravity")
     };
@@ -118,10 +126,12 @@ fn compute_summary(
 
     let mut total_tokens = 0u64;
     let mut total_cost_usd = 0.0f64;
+    let mut active_time_ms = 0u64;
     for t in tools.values() {
         if t.enabled {
             total_tokens += t.total_tokens;
             total_cost_usd += t.total_cost_usd;
+            active_time_ms += t.active_time_ms;
         }
     }
 
@@ -135,6 +145,7 @@ fn compute_summary(
         tools,
         total_tokens,
         total_cost_usd,
+        active_time_ms,
         updated_at,
         watch_paths,
     }
@@ -166,6 +177,7 @@ fn main() {
                 enable_claude,
                 enable_antigravity,
                 enable_codex,
+                5 * 60 * 1000,
                 &pricing,
             );
             println!("{}", serde_json::to_string_pretty(&summary).unwrap());
@@ -196,6 +208,7 @@ fn main() {
                         .map(PathBuf::from),
                 );
 
+                let idle_cap_ms = req.idle_timeout_minutes.max(1) * 60 * 1000;
                 let summary = compute_summary(
                     &mut claude,
                     &mut ag,
@@ -203,6 +216,7 @@ fn main() {
                     req.enable_claude,
                     req.enable_antigravity,
                     req.enable_codex,
+                    idle_cap_ms,
                     &req.pricing,
                 );
 

@@ -73,6 +73,8 @@ pub struct ToolUsage {
     pub totals: TokenCounts,
     pub total_tokens: u64,
     pub total_cost_usd: f64,
+    #[serde(default)]
+    pub active_time_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_updated_at: Option<String>,
 }
@@ -84,6 +86,8 @@ pub struct RepoUsageSummary {
     pub tools: HashMap<String, ToolUsage>,
     pub total_tokens: u64,
     pub total_cost_usd: f64,
+    #[serde(default)]
+    pub active_time_ms: u64,
     pub updated_at: u64,
     #[serde(default)]
     pub watch_paths: Vec<String>,

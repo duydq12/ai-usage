@@ -37,6 +37,7 @@ export interface ToolUsage {
   totals: TokenCounts;
   totalTokens: number;
   totalCostUsd: number;
+  activeTimeMs: number;
   lastUpdatedAt?: string;
 }
 
@@ -45,6 +46,7 @@ export interface RepoUsageSummary {
   tools: Record<ToolId, ToolUsage>;
   totalTokens: number;
   totalCostUsd: number;
+  activeTimeMs: number;
   updatedAt: number;
 }
 

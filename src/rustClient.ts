@@ -11,6 +11,7 @@ export interface RustQueryRequest {
   enableClaude: boolean;
   enableAntigravity: boolean;
   enableCodex: boolean;
+  idleTimeoutMinutes?: number;
   pricing: Record<string, Partial<ModelPricing>>;
 }
 

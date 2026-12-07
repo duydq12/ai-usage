@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import {
   DEFAULT_MODEL_PRICING,
+  formatDuration,
   formatTokens,
   formatUsd,
   resolveModelPricingWithSource,
@@ -112,6 +113,7 @@ interface RenderedParts {
   totalTokens: string;
   totalCost: string;
   totalSessions: number;
+  activeTime: string;
   toolsHtml: string;
   pricingSummary: string;
   pricingRowsHtml: string;
@@ -156,6 +158,7 @@ function renderParts(
       (s, t) => s + (t.enabled ? t.sessions : 0),
       0
     ),
+    activeTime: formatDuration(summary.activeTimeMs),
     toolsHtml,
     pricingSummary: summaryText,
     pricingRowsHtml: rowsHtml,
@@ -286,6 +289,10 @@ function renderShellHtml(parts: RenderedParts): string {
       <div class="card-label">Total Sessions</div>
       <div class="card-value" id="total-sessions">${parts.totalSessions}</div>
     </div>
+    <div class="card">
+      <div class="card-label">Active Time</div>
+      <div class="card-value" id="active-time">${parts.activeTime}</div>
+    </div>
   </div>
 
   <div id="tools-container">${parts.toolsHtml}</div>
@@ -350,6 +357,7 @@ function renderShellHtml(parts: RenderedParts): string {
       document.getElementById('total-tokens').textContent = p.totalTokens;
       document.getElementById('total-cost').textContent = p.totalCost;
       document.getElementById('total-sessions').textContent = String(p.totalSessions);
+      document.getElementById('active-time').textContent = p.activeTime;
       document.getElementById('tools-container').innerHTML = p.toolsHtml;
       document.getElementById('pricing-summary').textContent = p.pricingSummary;
       document.getElementById('pricing-rows').innerHTML = p.pricingRowsHtml;
@@ -367,7 +375,7 @@ function renderToolSection(
   const statusBadge = !tool.enabled
     ? 'Disabled'
     : tool.totalTokens > 0
-      ? `${tool.sessions} sessions`
+      ? `${tool.sessions} sessions · ${formatDuration(tool.activeTimeMs)}`
       : 'No repo usage';
 
   const models = Object.values(tool.models).sort((a, b) => b.costUsd - a.costUsd);
