@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Updated extension icon to a clean, minimalist usage meter design.
+
 ## 0.1.0
 
 - Initial release of **AI Usage Tracker**.
