@@ -1,6 +1,6 @@
 {
   "name": "ai-usage-repo-tracker",
-  "displayName": "AI Usage Tracker",
+  "displayName": "AI Usage Repo Tracker",
   "description": "Realtime token usage and cost tracker per repository across Claude Code, Antigravity, and Codex.",
   "version": "0.1.0",
   "publisher": "duydq12",
