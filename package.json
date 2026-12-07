@@ -1,0 +1,141 @@
+{
+  "name": "ai-usage-tracker",
+  "displayName": "AI Usage Tracker",
+  "description": "Realtime token usage and cost tracker per repository across Claude Code, Antigravity, and Codex.",
+  "version": "0.1.0",
+  "publisher": "duydq",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/duydq12/ai-usage.git"
+  },
+  "homepage": "https://github.com/duydq12/ai-usage#readme",
+  "bugs": {
+    "url": "https://github.com/duydq12/ai-usage/issues"
+  },
+  "keywords": [
+    "ai",
+    "tokens",
+    "cost",
+    "claude",
+    "antigravity",
+    "codex",
+    "usage"
+  ],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "aiUsage.showDetails",
+        "title": "AI Usage: Show Repository Breakdown"
+      },
+      {
+        "command": "aiUsage.refresh",
+        "title": "AI Usage: Refresh Now"
+      },
+      {
+        "command": "aiUsage.openSettings",
+        "title": "AI Usage: Configure Model Pricing"
+      },
+      {
+        "command": "aiUsage.syncPricing",
+        "title": "AI Usage: Sync Remote Model Pricing"
+      }
+    ],
+    "configuration": {
+      "title": "AI Usage Tracker",
+      "properties": {
+        "aiUsage.enabledTools": {
+          "type": "object",
+          "default": {
+            "claude": true,
+            "antigravity": true,
+            "codex": false
+          },
+          "description": "Enable or disable specific AI tool usage providers."
+        },
+        "aiUsage.refreshIntervalMs": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 1000,
+          "description": "Fallback polling interval in milliseconds for realtime updates."
+        },
+        "aiUsage.statusBarAlignment": {
+          "type": "string",
+          "enum": ["left", "right"],
+          "default": "right",
+          "description": "Status bar alignment for the AI Usage indicator."
+        },
+        "aiUsage.showCost": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show estimated USD cost next to token count in the status bar."
+        },
+        "aiUsage.modelPricing": {
+          "type": "object",
+          "default": {},
+          "description": "Custom pricing overrides per 1M tokens in USD. Keys are model IDs or prefixes, values are { input, output, cacheRead, cacheWrite }.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": { "type": "number" },
+              "output": { "type": "number" },
+              "cacheRead": { "type": "number" },
+              "cacheWrite": { "type": "number" }
+            }
+          }
+        },
+        "aiUsage.claudeProjectsDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override for Claude Code projects directory (defaults to ~/.claude/projects)."
+        },
+        "aiUsage.antigravityDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override for Antigravity data directory (defaults to ~/.gemini/antigravity)."
+        },
+        "aiUsage.autoSyncPricing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically sync model pricing from the remote catalog."
+        },
+        "aiUsage.pricingSourceUrl": {
+          "type": "string",
+          "default": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+          "description": "Remote JSON URL for model pricing catalog (supports LiteLLM format or { model: { input, output, cacheRead, cacheWrite } })."
+        },
+        "aiUsage.pricingSyncIntervalHours": {
+          "type": "number",
+          "default": 24,
+          "minimum": 1,
+          "description": "How often (in hours) to refresh the cached remote model pricing."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.config.mjs",
+    "build:rust": "cd core && cargo build --release && mkdir -p ../bin && rm -f ../bin/ai-usage-core && cp target/release/ai-usage-core ../bin/ai-usage-core",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.4.0"
+  }
+}

@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.1.0
+
+- Initial release of **AI Usage Tracker**.
+- Realtime Status Bar indicator (`tokens` + estimated `USD cost`) scoped to the active repository.
+- Support for **Claude Code** (`~/.claude/projects`) and **Antigravity** (`~/.gemini/antigravity`), plus extensible **Codex** placeholder.
+- High-speed **Rust sidecar (`ai-usage-core`)** with parallel parsing, incremental byte-offset caching, and native SQLite WAL support (with TypeScript fallback).
+- Interactive **AI Usage Breakdown** Webview panel with per-tool and per-model breakdown, per-1M token rates, and **Sync Pricing** from remote catalog.
