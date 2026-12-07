@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- Added VS Code Marketplace link and badge to `README.md`.
+- Filtered out zero-token `<synthetic>` Claude entries.
+- Inherited active conversation model for Antigravity `CHECKPOINT` steps missing `model`.
+
 ## 0.1.3
 
 - Added **Active Time** tracking per repository and per tool (idle-gap capped, configurable via `aiUsage.idleTimeoutMinutes`).

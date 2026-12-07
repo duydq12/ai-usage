@@ -33,6 +33,7 @@ interface FileCache {
   remainder: string;
   entries: Map<string, StepEntry>;
   timestampsMs: number[];
+  lastModel?: string;
   lastTimestamp?: string;
 }
 
@@ -280,7 +281,12 @@ print(json.dumps(rows))
       return;
     }
 
-    const model = typeof obj.model === 'string' ? obj.model : 'unknown';
+    const explicitModel =
+      typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : undefined;
+    if (explicitModel) {
+      cache.lastModel = explicitModel;
+    }
+    const model = explicitModel ?? cache.lastModel ?? 'unknown';
     const key =
       typeof obj.step_index === 'number' ? String(obj.step_index) : fallbackId;
 

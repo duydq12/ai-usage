@@ -170,6 +170,9 @@ export class ClaudeProvider implements UsageProvider {
     }
 
     const model = typeof msg.model === 'string' ? msg.model : 'unknown';
+    if (model === '<synthetic>') {
+      return;
+    }
     const msgId = typeof msg.id === 'string' ? msg.id : '';
     const reqId = typeof obj.requestId === 'string' ? obj.requestId : '';
     const key = msgId || reqId ? `${msgId}:${reqId}` : (obj.uuid || fallbackId);
@@ -180,6 +183,10 @@ export class ClaudeProvider implements UsageProvider {
       cacheRead: Number(usage.cache_read_input_tokens) || 0,
       cacheWrite: Number(usage.cache_creation_input_tokens) || 0,
     };
+
+    if (sumTokenCounts(tokens) === 0) {
+      return;
+    }
 
     const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : undefined;
     if (timestamp) {

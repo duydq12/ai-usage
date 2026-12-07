@@ -283,6 +283,10 @@ fn parse_claude_line(line: &str, cache: &mut FileCache, idx: usize) {
         .unwrap_or("unknown")
         .to_string();
 
+    if model == "<synthetic>" {
+        return;
+    }
+
     let msg_id = msg.get("id").and_then(|s| s.as_str()).unwrap_or("");
     let req_id = val.get("requestId").and_then(|s| s.as_str()).unwrap_or("");
     let key = if !msg_id.is_empty() || !req_id.is_empty() {
@@ -310,6 +314,10 @@ fn parse_claude_line(line: &str, cache: &mut FileCache, idx: usize) {
         if cache.last_timestamp.as_deref().map_or(true, |cur| ts > cur) {
             cache.last_timestamp = Some(ts.to_string());
         }
+    }
+
+    if tokens.total() == 0 {
+        return;
     }
 
     cache.entries.insert(key, RequestEntry { model, tokens });

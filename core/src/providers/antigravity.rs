@@ -23,6 +23,7 @@ struct FileCache {
     remainder: String,
     entries: HashMap<String, StepEntry>,
     timestamps_ms: Vec<u64>,
+    last_model: Option<String>,
     last_timestamp: Option<String>,
 }
 
@@ -323,6 +324,7 @@ fn update_transcript_file(path: &Path, existing: Option<FileCache>) -> Option<Fi
             remainder: String::new(),
             entries: HashMap::new(),
             timestamps_ms: Vec::new(),
+            last_model: None,
             last_timestamp: None,
         },
     };
@@ -381,11 +383,14 @@ fn parse_transcript_line(line: &str, cache: &mut FileCache, idx: usize) {
         return;
     }
 
-    let model = val
-        .get("model")
-        .and_then(|m| m.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let explicit_model = val.get("model").and_then(|m| m.as_str()).filter(|s| !s.is_empty());
+    if let Some(m) = explicit_model {
+        cache.last_model = Some(m.to_string());
+    }
+    let model = explicit_model
+        .map(|s| s.to_string())
+        .or_else(|| cache.last_model.clone())
+        .unwrap_or_else(|| "unknown".to_string());
     let key = val
         .get("step_index")
         .and_then(|s| s.as_u64())

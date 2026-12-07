@@ -1,6 +1,10 @@
-# AI Usage Tracker
+# AI Usage Repo Tracker
 
-Realtime VS Code extension that tracks **AI token consumption and estimated USD cost** per repository across AI coding tools: **Claude Code**, **Antigravity**, and **Codex** (upcoming).
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/duydq12.ai-usage-repo-tracker?label=VS%20Code%20Marketplace&logo=visual-studio-code)](https://marketplace.visualstudio.com/items?itemName=duydq12.ai-usage-repo-tracker)
+
+Realtime VS Code extension that tracks **AI token consumption, estimated USD cost, and active time** per repository across AI coding tools: **Claude Code**, **Antigravity**, and **Codex** (upcoming).
+
+**Install from VS Code Marketplace**: [AI Usage Repo Tracker](https://marketplace.visualstudio.com/items?itemName=duydq12.ai-usage-repo-tracker)
 
 ## Features
 
