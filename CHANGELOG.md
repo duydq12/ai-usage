@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Fixed VSIX packaging in release workflow (`--packagePath` and `.vscodeignore`).
+
 ## 0.1.1
 
 - Updated extension icon to a clean, minimalist usage meter design.
