@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Added persistent **History Ledger** (`~/.local/share/ai-usage/history.json`, configurable via `aiUsage.historyFile`) to preserve all-time tokens, cost, active time, and session counts even after Claude Code or Antigravity cleans up/deletes old session logs.
+- Displayed archived session count in the Detail Panel badge and Status Bar tooltip when archived sessions exist.
+
 ## 0.1.4
 
 - Added VS Code Marketplace link and badge to `README.md`.

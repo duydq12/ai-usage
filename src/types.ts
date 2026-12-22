@@ -33,6 +33,7 @@ export interface ToolUsage {
   enabled: boolean;
   available: boolean;
   sessions: number;
+  archivedSessions?: number;
   models: Record<string, ModelUsage>;
   totals: TokenCounts;
   totalTokens: number;

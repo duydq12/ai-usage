@@ -80,8 +80,12 @@ function buildTooltip(summary: RepoUsageSummary): vscode.MarkdownString {
 
   for (const tool of Object.values(summary.tools)) {
     if (!tool.enabled) continue;
+    const archivedNote =
+      tool.archivedSessions && tool.archivedSessions > 0
+        ? `, ${tool.archivedSessions} archived`
+        : '';
     md.appendMarkdown(
-      `**${tool.displayName}**: ${formatTokens(tool.totalTokens)} tok · ${formatUsd(tool.totalCostUsd)} _(${tool.sessions} sessions · ${formatDuration(tool.activeTimeMs)})_\n\n`
+      `**${tool.displayName}**: ${formatTokens(tool.totalTokens)} tok · ${formatUsd(tool.totalCostUsd)} _(${tool.sessions} sessions${archivedNote} · ${formatDuration(tool.activeTimeMs)})_\n\n`
     );
 
     const sortedModels = Object.values(tool.models).sort(

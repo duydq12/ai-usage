@@ -1,3 +1,4 @@
+use crate::ledger::{FileSnapshot, HistoryLedger, ModelSnapshot};
 use crate::models::{ModelUsage, PartialModelPricing, TokenCounts, ToolId, ToolUsage};
 use crate::pricing::{calculate_cost_usd, resolve_model_pricing};
 use crate::time_utils::{compute_active_time_ms, parse_iso8601_ms};
@@ -56,13 +57,8 @@ impl ClaudeProvider {
             .join("projects")
     }
 
-    fn find_matching_project_dirs(&self, workspace_paths: &[String]) -> Vec<PathBuf> {
-        let base = self.projects_dir();
-        if !base.exists() {
-            return Vec::new();
-        }
-
-        let mut dirs_found = HashSet::new();
+    fn candidate_project_keys(&self, workspace_paths: &[String]) -> HashSet<String> {
+        let mut keys = HashSet::new();
         for ws in workspace_paths {
             let resolved = fs::canonicalize(ws).unwrap_or_else(|_| PathBuf::from(ws));
             let s = resolved.to_string_lossy();
@@ -71,11 +67,23 @@ impl ClaudeProvider {
                 .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
                 .collect();
             let enc2 = s.replace('/', "-");
-            for enc in [enc1, enc2] {
-                let candidate = base.join(enc);
-                if candidate.exists() {
-                    dirs_found.insert(candidate);
-                }
+            keys.insert(enc1);
+            keys.insert(enc2);
+        }
+        keys
+    }
+
+    fn find_matching_project_dirs(&self, workspace_paths: &[String]) -> Vec<(String, PathBuf)> {
+        let base = self.projects_dir();
+        if !base.exists() {
+            return Vec::new();
+        }
+
+        let mut dirs_found: HashMap<String, PathBuf> = HashMap::new();
+        for enc in self.candidate_project_keys(workspace_paths) {
+            let candidate = base.join(&enc);
+            if candidate.exists() {
+                dirs_found.insert(enc, candidate);
             }
         }
         dirs_found.into_iter().collect()
@@ -86,7 +94,7 @@ impl ClaudeProvider {
         if !matched.is_empty() {
             return matched
                 .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|(_, p)| p.to_string_lossy().into_owned())
                 .collect();
         }
         let base = self.projects_dir();
@@ -102,50 +110,67 @@ impl ClaudeProvider {
         workspace_paths: &[String],
         custom_pricing: &HashMap<String, PartialModelPricing>,
         idle_cap_ms: u64,
+        ledger: &mut HistoryLedger,
     ) -> ToolUsage {
+        let project_keys = self.candidate_project_keys(workspace_paths);
         let project_dirs = self.find_matching_project_dirs(workspace_paths);
-        let mut all_files: Vec<(PathBuf, bool)> = Vec::new();
+        let mut all_files: Vec<(String, PathBuf, bool)> = Vec::new();
 
-        for dir in &project_dirs {
+        for (proj_key, dir) in &project_dirs {
             for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
                 if entry.file_type().is_file()
                     && entry.path().extension().and_then(|e| e.to_str()) == Some("jsonl")
                 {
                     let is_top_level = entry.path().parent() == Some(dir.as_path());
-                    all_files.push((entry.into_path(), is_top_level));
+                    all_files.push((proj_key.clone(), entry.into_path(), is_top_level));
                 }
             }
         }
 
         // Pull existing caches out for parallel update
-        let tasks: Vec<(PathBuf, bool, Option<FileCache>)> = all_files
+        let tasks: Vec<(String, PathBuf, bool, Option<FileCache>)> = all_files
             .into_iter()
-            .map(|(p, top)| {
+            .map(|(pk, p, top)| {
                 let cached = self.file_cache.remove(&p);
-                (p, top, cached)
+                (pk, p, top, cached)
             })
             .collect();
 
-        let updated: Vec<(PathBuf, bool, Option<FileCache>)> = tasks
+        let updated: Vec<(String, PathBuf, bool, Option<FileCache>)> = tasks
             .into_par_iter()
-            .map(|(path, is_top, existing)| {
+            .map(|(pk, path, is_top, existing)| {
                 let next = update_claude_file(&path, existing);
-                (path, is_top, next)
+                (pk, path, is_top, next)
             })
             .collect();
 
         let mut models: HashMap<String, ModelUsage> = HashMap::new();
         let mut sessions: u64 = 0;
+        let mut archived_sessions: u64 = 0;
+        let mut archived_active_time_ms: u64 = 0;
         let mut last_updated_at: Option<String> = None;
         let mut all_timestamps: Vec<u64> = Vec::new();
+        let mut live_file_paths: HashSet<String> = HashSet::new();
 
-        for (path, is_top, cache_opt) in updated {
+        for (proj_key, path, is_top, cache_opt) in updated {
             let Some(cache) = cache_opt else {
                 continue;
             };
+            let path_str = path.to_string_lossy().into_owned();
+            live_file_paths.insert(path_str.clone());
+
             if !cache.timestamps_ms.is_empty() {
                 all_timestamps.extend_from_slice(&cache.timestamps_ms);
             }
+
+            let mtime_ms = system_time_to_ms(cache.mtime);
+            let need_snapshot = !ledger.is_up_to_date(ToolId::Claude, &path_str, cache.byte_offset, mtime_ms);
+            let mut snap_models: Option<HashMap<String, ModelSnapshot>> = if need_snapshot {
+                Some(HashMap::new())
+            } else {
+                None
+            };
+
             if !cache.entries.is_empty() {
                 if is_top {
                     sessions += 1;
@@ -166,9 +191,68 @@ impl ClaudeProvider {
                     });
                     m.tokens.add_assign(&entry.tokens);
                     m.requests += 1;
+
+                    if let Some(ref mut sm) = snap_models {
+                        let s = sm.entry(entry.model.clone()).or_default();
+                        s.input += entry.tokens.input;
+                        s.output += entry.tokens.output;
+                        s.cache_read += entry.tokens.cache_read;
+                        s.cache_write += entry.tokens.cache_write;
+                        s.requests += 1;
+                    }
                 }
             }
+
+            if let Some(sm) = snap_models {
+                let file_active_ms = if is_top && !cache.timestamps_ms.is_empty() {
+                    let mut ts_copy = cache.timestamps_ms.clone();
+                    compute_active_time_ms(&mut ts_copy, idle_cap_ms)
+                } else {
+                    0
+                };
+                ledger.upsert(FileSnapshot {
+                    tool: ToolId::Claude,
+                    project_key: proj_key,
+                    file_path: path_str,
+                    is_top_level: is_top,
+                    size: cache.byte_offset,
+                    mtime_ms,
+                    models: sm,
+                    active_time_ms: file_active_ms,
+                    last_timestamp: cache.last_timestamp.clone(),
+                    deleted: false,
+                });
+            }
+
             self.file_cache.insert(path, cache);
+        }
+
+        // Include archived sessions that were cleaned/deleted from disk
+        let archived = ledger.sync_and_get_archived(ToolId::Claude, &project_keys, &live_file_paths);
+        for snap in archived {
+            if snap.is_top_level && !snap.models.is_empty() {
+                sessions += 1;
+                archived_sessions += 1;
+                archived_active_time_ms += snap.active_time_ms;
+            }
+            if let Some(ref ts) = snap.last_timestamp {
+                if last_updated_at.as_ref().map_or(true, |cur| ts > cur) {
+                    last_updated_at = Some(ts.clone());
+                }
+            }
+            for (model_name, ms) in snap.models {
+                let m = models.entry(model_name.clone()).or_insert_with(|| ModelUsage {
+                    model: model_name,
+                    tokens: TokenCounts::default(),
+                    total_tokens: 0,
+                    cost_usd: 0.0,
+                    requests: 0,
+                    pricing: None,
+                });
+                let tok = ms.to_tokens();
+                m.tokens.add_assign(&tok);
+                m.requests += ms.requests;
+            }
         }
 
         let mut totals = TokenCounts::default();
@@ -182,14 +266,16 @@ impl ClaudeProvider {
             total_cost_usd += m.cost_usd;
         }
 
-        let active_time_ms = compute_active_time_ms(&mut all_timestamps, idle_cap_ms);
+        let active_time_ms =
+            compute_active_time_ms(&mut all_timestamps, idle_cap_ms) + archived_active_time_ms;
 
         ToolUsage {
             tool: ToolId::Claude,
             display_name: "Claude Code".to_string(),
             enabled: true,
-            available: !project_dirs.is_empty() || self.projects_dir().exists(),
+            available: !project_dirs.is_empty() || archived_sessions > 0 || self.projects_dir().exists(),
             sessions,
+            archived_sessions,
             models,
             total_tokens: totals.total(),
             totals,
@@ -198,6 +284,12 @@ impl ClaudeProvider {
             last_updated_at,
         }
     }
+}
+
+fn system_time_to_ms(t: Option<SystemTime>) -> u64 {
+    t.and_then(|st| st.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn update_claude_file(path: &Path, existing: Option<FileCache>) -> Option<FileCache> {
@@ -364,10 +456,13 @@ mod tests {
         )
         .unwrap();
 
+        let ledger_path = tmp.join("history.json");
+        let mut ledger = HistoryLedger::load(ledger_path.clone());
         let mut provider = ClaudeProvider::new(Some(tmp.clone()));
         let pricing = HashMap::new();
-        let u1 = provider.get_usage(&[repo_path.to_string()], &pricing, 300_000);
+        let u1 = provider.get_usage(&[repo_path.to_string()], &pricing, 300_000, &mut ledger);
         assert_eq!(u1.sessions, 1);
+        assert_eq!(u1.archived_sessions, 0);
         assert_eq!(u1.total_tokens, 100 + 150 + 1000 + 200 + 75);
         assert_eq!(u1.active_time_ms, 1000);
 
@@ -378,8 +473,20 @@ mod tests {
         )
         .unwrap();
 
-        let u2 = provider.get_usage(&[repo_path.to_string()], &pricing, 300_000);
+        let u2 = provider.get_usage(&[repo_path.to_string()], &pricing, 300_000, &mut ledger);
         assert_eq!(u2.total_tokens, u1.total_tokens + 30);
+        ledger.save_if_dirty();
+
+        // Simulate Claude cleaning up the entire project directory after 30 days
+        fs::remove_dir_all(&proj).unwrap();
+
+        let mut fresh_ledger = HistoryLedger::load(ledger_path);
+        let mut fresh_provider = ClaudeProvider::new(Some(tmp.clone()));
+        let u3 = fresh_provider.get_usage(&[repo_path.to_string()], &pricing, 300_000, &mut fresh_ledger);
+        assert_eq!(u3.sessions, 1);
+        assert_eq!(u3.archived_sessions, 1);
+        assert_eq!(u3.total_tokens, u2.total_tokens);
+        assert_eq!(u3.active_time_ms, 1000);
 
         let _ = fs::remove_dir_all(&tmp);
     }

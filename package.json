@@ -2,7 +2,7 @@
   "name": "ai-usage-repo-tracker",
   "displayName": "AI Usage Repo Tracker",
   "description": "Realtime token usage and cost tracker per repository across Claude Code, Antigravity, and Codex.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "duydq12",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -126,6 +126,11 @@
           "default": 5,
           "minimum": 1,
           "description": "Maximum idle gap (in minutes) between AI messages counted toward active usage time."
+        },
+        "aiUsage.historyFile": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path for persistent history ledger JSON (defaults to ~/.local/share/ai-usage/history.json)."
         }
       }
     }

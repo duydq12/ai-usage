@@ -14,6 +14,7 @@ pub fn codex_usage(enabled: bool) -> ToolUsage {
         enabled,
         available: codex_dir.exists(),
         sessions: 0,
+        archived_sessions: 0,
         models: HashMap::new(),
         totals: TokenCounts::default(),
         total_tokens: 0,

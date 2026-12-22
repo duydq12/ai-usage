@@ -1,3 +1,4 @@
+use crate::ledger::{FileSnapshot, HistoryLedger, ModelSnapshot};
 use crate::models::{ModelUsage, PartialModelPricing, TokenCounts, ToolId, ToolUsage};
 use crate::pricing::{calculate_cost_usd, resolve_model_pricing};
 use crate::time_utils::{compute_active_time_ms, parse_iso8601_ms};
@@ -121,7 +122,7 @@ impl AntigravityProvider {
         rows
     }
 
-    fn find_matching_ids(&mut self, workspace_paths: &[String]) -> Vec<String> {
+    fn find_matching_ids_with_ws(&mut self, workspace_paths: &[String]) -> Vec<(String, String)> {
         let rows = self.load_rows();
         if rows.is_empty() {
             return Vec::new();
@@ -132,7 +133,7 @@ impl AntigravityProvider {
             .map(|w| fs::canonicalize(w).unwrap_or_else(|_| PathBuf::from(w)))
             .collect();
 
-        let mut matched = HashSet::new();
+        let mut matched: HashMap<String, String> = HashMap::new();
         for row in &rows {
             let Ok(uris) = serde_json::from_str::<Vec<String>>(&row.workspace_uris) else {
                 continue;
@@ -140,11 +141,14 @@ impl AntigravityProvider {
             for uri in uris {
                 if let Some(local) = uri_to_local_path(&uri) {
                     let resolved = fs::canonicalize(&local).unwrap_or(local);
-                    if normalized_ws
+                    if let Some(ws) = normalized_ws
                         .iter()
-                        .any(|ws| resolved == *ws || resolved.starts_with(ws))
+                        .find(|ws| resolved == **ws || resolved.starts_with(ws))
                     {
-                        matched.insert(row.conversation_id.clone());
+                        matched.insert(
+                            row.conversation_id.clone(),
+                            ws.to_string_lossy().into_owned(),
+                        );
                         break;
                     }
                 }
@@ -156,11 +160,12 @@ impl AntigravityProvider {
             added = false;
             for row in &rows {
                 if !row.parent_conversation_id.is_empty()
-                    && matched.contains(&row.parent_conversation_id)
-                    && !matched.contains(&row.conversation_id)
+                    && !matched.contains_key(&row.conversation_id)
                 {
-                    matched.insert(row.conversation_id.clone());
-                    added = true;
+                    if let Some(ws_key) = matched.get(&row.parent_conversation_id).cloned() {
+                        matched.insert(row.conversation_id.clone(), ws_key);
+                        added = true;
+                    }
                 }
             }
         }
@@ -174,7 +179,7 @@ impl AntigravityProvider {
         if base.exists() {
             paths.push(base.to_string_lossy().into_owned());
         }
-        for id in self.find_matching_ids(workspace_paths) {
+        for (id, _) in self.find_matching_ids_with_ws(workspace_paths) {
             let tpath = self.transcript_path(&id);
             if let Some(parent) = tpath.parent() {
                 if parent.exists() {
@@ -190,37 +195,64 @@ impl AntigravityProvider {
         workspace_paths: &[String],
         custom_pricing: &HashMap<String, PartialModelPricing>,
         idle_cap_ms: u64,
+        ledger: &mut HistoryLedger,
     ) -> ToolUsage {
-        let ids = self.find_matching_ids(workspace_paths);
-        let tasks: Vec<(PathBuf, Option<FileCache>)> = ids
-            .into_iter()
-            .map(|id| {
-                let p = self.transcript_path(&id);
-                let cached = self.file_cache.remove(&p);
-                (p, cached)
+        let ws_keys: HashSet<String> = workspace_paths
+            .iter()
+            .map(|w| {
+                fs::canonicalize(w)
+                    .unwrap_or_else(|_| PathBuf::from(w))
+                    .to_string_lossy()
+                    .into_owned()
             })
             .collect();
 
-        let updated: Vec<(PathBuf, Option<FileCache>)> = tasks
+        let ids = self.find_matching_ids_with_ws(workspace_paths);
+        let tasks: Vec<(String, PathBuf, Option<FileCache>)> = ids
+            .into_iter()
+            .map(|(id, ws_key)| {
+                let p = self.transcript_path(&id);
+                let cached = self.file_cache.remove(&p);
+                (ws_key, p, cached)
+            })
+            .collect();
+
+        let updated: Vec<(String, PathBuf, Option<FileCache>)> = tasks
             .into_par_iter()
-            .map(|(path, existing)| {
+            .map(|(ws_key, path, existing)| {
                 let next = update_transcript_file(&path, existing);
-                (path, next)
+                (ws_key, path, next)
             })
             .collect();
 
         let mut models: HashMap<String, ModelUsage> = HashMap::new();
         let mut sessions: u64 = 0;
+        let mut archived_sessions: u64 = 0;
+        let mut archived_active_time_ms: u64 = 0;
         let mut last_updated_at: Option<String> = None;
         let mut all_timestamps: Vec<u64> = Vec::new();
+        let mut live_file_paths: HashSet<String> = HashSet::new();
 
-        for (path, cache_opt) in updated {
+        for (ws_key, path, cache_opt) in updated {
             let Some(cache) = cache_opt else {
                 continue;
             };
+            let path_str = path.to_string_lossy().into_owned();
+            live_file_paths.insert(path_str.clone());
+
             if !cache.timestamps_ms.is_empty() {
                 all_timestamps.extend_from_slice(&cache.timestamps_ms);
             }
+
+            let mtime_ms = system_time_to_ms(cache.mtime);
+            let need_snapshot =
+                !ledger.is_up_to_date(ToolId::Antigravity, &path_str, cache.byte_offset, mtime_ms);
+            let mut snap_models: Option<HashMap<String, ModelSnapshot>> = if need_snapshot {
+                Some(HashMap::new())
+            } else {
+                None
+            };
+
             if !cache.entries.is_empty() {
                 sessions += 1;
                 if let Some(ref ts) = cache.last_timestamp {
@@ -239,9 +271,69 @@ impl AntigravityProvider {
                     });
                     m.tokens.add_assign(&entry.tokens);
                     m.requests += 1;
+
+                    if let Some(ref mut sm) = snap_models {
+                        let s = sm.entry(entry.model.clone()).or_default();
+                        s.input += entry.tokens.input;
+                        s.output += entry.tokens.output;
+                        s.cache_read += entry.tokens.cache_read;
+                        s.cache_write += entry.tokens.cache_write;
+                        s.requests += 1;
+                    }
                 }
             }
+
+            if let Some(sm) = snap_models {
+                let file_active_ms = if !cache.timestamps_ms.is_empty() {
+                    let mut ts_copy = cache.timestamps_ms.clone();
+                    compute_active_time_ms(&mut ts_copy, idle_cap_ms)
+                } else {
+                    0
+                };
+                ledger.upsert(FileSnapshot {
+                    tool: ToolId::Antigravity,
+                    project_key: ws_key,
+                    file_path: path_str,
+                    is_top_level: true,
+                    size: cache.byte_offset,
+                    mtime_ms,
+                    models: sm,
+                    active_time_ms: file_active_ms,
+                    last_timestamp: cache.last_timestamp.clone(),
+                    deleted: false,
+                });
+            }
+
             self.file_cache.insert(path, cache);
+        }
+
+        // Include archived conversations removed from DB/disk
+        let archived =
+            ledger.sync_and_get_archived(ToolId::Antigravity, &ws_keys, &live_file_paths);
+        for snap in archived {
+            if !snap.models.is_empty() {
+                sessions += 1;
+                archived_sessions += 1;
+                archived_active_time_ms += snap.active_time_ms;
+            }
+            if let Some(ref ts) = snap.last_timestamp {
+                if last_updated_at.as_ref().map_or(true, |cur| ts > cur) {
+                    last_updated_at = Some(ts.clone());
+                }
+            }
+            for (model_name, ms) in snap.models {
+                let m = models.entry(model_name.clone()).or_insert_with(|| ModelUsage {
+                    model: model_name,
+                    tokens: TokenCounts::default(),
+                    total_tokens: 0,
+                    cost_usd: 0.0,
+                    requests: 0,
+                    pricing: None,
+                });
+                let tok = ms.to_tokens();
+                m.tokens.add_assign(&tok);
+                m.requests += ms.requests;
+            }
         }
 
         let mut totals = TokenCounts::default();
@@ -255,14 +347,16 @@ impl AntigravityProvider {
             total_cost_usd += m.cost_usd;
         }
 
-        let active_time_ms = compute_active_time_ms(&mut all_timestamps, idle_cap_ms);
+        let active_time_ms =
+            compute_active_time_ms(&mut all_timestamps, idle_cap_ms) + archived_active_time_ms;
 
         ToolUsage {
             tool: ToolId::Antigravity,
             display_name: "Antigravity".to_string(),
             enabled: true,
-            available: self.db_path().exists(),
+            available: self.db_path().exists() || archived_sessions > 0,
             sessions,
+            archived_sessions,
             models,
             total_tokens: totals.total(),
             totals,
@@ -271,6 +365,12 @@ impl AntigravityProvider {
             last_updated_at,
         }
     }
+}
+
+fn system_time_to_ms(t: Option<SystemTime>) -> u64 {
+    t.and_then(|st| st.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn query_db(db_path: &Path) -> rusqlite::Result<Vec<ConversationRow>> {
@@ -470,13 +570,26 @@ mod tests {
             .unwrap();
         }
 
+        let ledger_path = tmp.join("history.json");
+        let mut ledger = HistoryLedger::load(ledger_path.clone());
         let mut provider = AntigravityProvider::new(Some(tmp.clone()));
-        let usage = provider.get_usage(&[repo.to_string()], &HashMap::new(), 300_000);
+        let usage = provider.get_usage(&[repo.to_string()], &HashMap::new(), 300_000, &mut ledger);
         assert_eq!(usage.sessions, 2);
+        assert_eq!(usage.archived_sessions, 0);
         assert_eq!(usage.totals.input, 1500);
         assert_eq!(usage.totals.cache_read, 2000);
         assert_eq!(usage.totals.output, 400);
         assert_eq!(usage.total_tokens, 3900);
+        ledger.save_if_dirty();
+
+        // Simulate deleting transcript c1 from disk
+        fs::remove_dir_all(tmp.join("brain").join("c1")).unwrap();
+        let mut fresh_ledger = HistoryLedger::load(ledger_path);
+        let mut fresh_provider = AntigravityProvider::new(Some(tmp.clone()));
+        let after = fresh_provider.get_usage(&[repo.to_string()], &HashMap::new(), 300_000, &mut fresh_ledger);
+        assert_eq!(after.sessions, 2);
+        assert_eq!(after.archived_sessions, 1);
+        assert_eq!(after.total_tokens, 3900);
 
         let _ = fs::remove_dir_all(&tmp);
     }

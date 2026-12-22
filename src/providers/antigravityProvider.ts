@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
+import { HistoryLedger, ModelSnapshot } from '../ledger';
 import {
   calculateCostUsd,
   computeActiveTimeMs,
@@ -169,12 +170,14 @@ print(json.dumps(rows))
     return [];
   }
 
-  private async findMatchingConversationIds(workspacePaths: string[]): Promise<string[]> {
+  private async findMatchingConversationIdsWithWs(
+    workspacePaths: string[]
+  ): Promise<Array<{ id: string; wsKey: string }>> {
     const rows = await this.loadConversationRows();
     if (rows.length === 0) return [];
 
     const normalizedWorkspaces = workspacePaths.map((w) => path.resolve(w));
-    const matched = new Set<string>();
+    const matched = new Map<string, string>();
 
     for (const row of rows) {
       if (!row.workspace_uris) continue;
@@ -190,12 +193,11 @@ print(json.dumps(rows))
         const localPath = uriToLocalPath(uri);
         if (!localPath) continue;
         const resolved = path.resolve(localPath);
-        if (
-          normalizedWorkspaces.some(
-            (ws) => resolved === ws || resolved.startsWith(ws + path.sep)
-          )
-        ) {
-          matched.add(row.conversation_id);
+        const ws = normalizedWorkspaces.find(
+          (w) => resolved === w || resolved.startsWith(w + path.sep)
+        );
+        if (ws) {
+          matched.set(row.conversation_id, ws);
           break;
         }
       }
@@ -208,16 +210,18 @@ print(json.dumps(rows))
       for (const row of rows) {
         if (
           row.parent_conversation_id &&
-          matched.has(row.parent_conversation_id) &&
           !matched.has(row.conversation_id)
         ) {
-          matched.add(row.conversation_id);
-          added = true;
+          const parentWs = matched.get(row.parent_conversation_id);
+          if (parentWs) {
+            matched.set(row.conversation_id, parentWs);
+            added = true;
+          }
         }
       }
     }
 
-    return Array.from(matched);
+    return Array.from(matched.entries()).map(([id, wsKey]) => ({ id, wsKey }));
   }
 
   private async updateFileCache(filePath: string): Promise<FileCache | null> {
@@ -317,8 +321,8 @@ print(json.dumps(rows))
     if (fs.existsSync(baseDir)) {
       paths.push(baseDir);
     }
-    const ids = await this.findMatchingConversationIds(workspacePaths);
-    for (const id of ids) {
+    const items = await this.findMatchingConversationIdsWithWs(workspacePaths);
+    for (const { id } of items) {
       const transcriptDir = path.dirname(this.getTranscriptPath(id));
       if (fs.existsSync(transcriptDir)) {
         paths.push(transcriptDir);
@@ -327,46 +331,127 @@ print(json.dumps(rows))
     return paths;
   }
 
-  public async getUsage(workspacePaths: string[]): Promise<ToolUsage> {
-    const ids = await this.findMatchingConversationIds(workspacePaths);
+  public async getUsage(
+    workspacePaths: string[],
+    ledger?: HistoryLedger
+  ): Promise<ToolUsage> {
+    const wsKeys = new Set(workspacePaths.map((w) => path.resolve(w)));
+    const items = await this.findMatchingConversationIdsWithWs(workspacePaths);
     const models: Record<string, ModelUsage> = {};
     const totals = emptyTokenCounts();
+    const liveFilePaths = new Set<string>();
     let sessionsWithUsage = 0;
+    let archivedSessions = 0;
+    let archivedActiveTimeMs = 0;
     const allTimestamps: number[] = [];
     let lastUpdatedAt: string | undefined;
 
-    for (const id of ids) {
+    for (const { id, wsKey } of items) {
       const transcriptPath = this.getTranscriptPath(id);
       const cache = await this.updateFileCache(transcriptPath);
       if (!cache) continue;
+      liveFilePaths.add(transcriptPath);
+
       if (cache.timestampsMs.length > 0) {
         allTimestamps.push(...cache.timestampsMs);
       }
-      if (cache.entries.size === 0) continue;
 
-      sessionsWithUsage += 1;
-      if (cache.lastTimestamp && (!lastUpdatedAt || cache.lastTimestamp > lastUpdatedAt)) {
-        lastUpdatedAt = cache.lastTimestamp;
-      }
+      const needSnapshot =
+        ledger !== undefined &&
+        !ledger.isUpToDate(this.id, transcriptPath, cache.byteOffset, cache.mtimeMs);
+      const snapModels: Record<string, ModelSnapshot> | undefined = needSnapshot
+        ? {}
+        : undefined;
 
-      for (const entry of cache.entries.values()) {
-        let m = models[entry.model];
-        if (!m) {
-          m = {
-            model: entry.model,
-            tokens: emptyTokenCounts(),
-            totalTokens: 0,
-            costUsd: 0,
-            requests: 0,
-          };
-          models[entry.model] = m;
+      if (cache.entries.size > 0) {
+        sessionsWithUsage += 1;
+        if (cache.lastTimestamp && (!lastUpdatedAt || cache.lastTimestamp > lastUpdatedAt)) {
+          lastUpdatedAt = cache.lastTimestamp;
         }
 
-        m.tokens.input += entry.tokens.input;
-        m.tokens.output += entry.tokens.output;
-        m.tokens.cacheRead += entry.tokens.cacheRead;
-        m.tokens.cacheWrite += entry.tokens.cacheWrite;
-        m.requests += 1;
+        for (const entry of cache.entries.values()) {
+          let m = models[entry.model];
+          if (!m) {
+            m = {
+              model: entry.model,
+              tokens: emptyTokenCounts(),
+              totalTokens: 0,
+              costUsd: 0,
+              requests: 0,
+            };
+            models[entry.model] = m;
+          }
+
+          m.tokens.input += entry.tokens.input;
+          m.tokens.output += entry.tokens.output;
+          m.tokens.cacheRead += entry.tokens.cacheRead;
+          m.tokens.cacheWrite += entry.tokens.cacheWrite;
+          m.requests += 1;
+
+          if (snapModels) {
+            const s = (snapModels[entry.model] ??= {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              requests: 0,
+            });
+            s.input += entry.tokens.input;
+            s.output += entry.tokens.output;
+            s.cacheRead += entry.tokens.cacheRead;
+            s.cacheWrite += entry.tokens.cacheWrite;
+            s.requests += 1;
+          }
+        }
+      }
+
+      if (ledger && snapModels) {
+        ledger.upsert({
+          tool: this.id,
+          projectKey: wsKey,
+          filePath: transcriptPath,
+          isTopLevel: true,
+          size: cache.byteOffset,
+          mtimeMs: cache.mtimeMs,
+          models: snapModels,
+          activeTimeMs:
+            cache.timestampsMs.length > 0
+              ? computeActiveTimeMs(cache.timestampsMs, this.idleCapMs)
+              : 0,
+          lastTimestamp: cache.lastTimestamp,
+          deleted: false,
+        });
+      }
+    }
+
+    if (ledger) {
+      const archived = ledger.syncAndGetArchived(this.id, wsKeys, liveFilePaths);
+      for (const snap of archived) {
+        if (Object.keys(snap.models).length > 0) {
+          archivedSessions += 1;
+          archivedActiveTimeMs += snap.activeTimeMs || 0;
+        }
+        if (snap.lastTimestamp && (!lastUpdatedAt || snap.lastTimestamp > lastUpdatedAt)) {
+          lastUpdatedAt = snap.lastTimestamp;
+        }
+        for (const [modelName, ms] of Object.entries(snap.models)) {
+          let m = models[modelName];
+          if (!m) {
+            m = {
+              model: modelName,
+              tokens: emptyTokenCounts(),
+              totalTokens: 0,
+              costUsd: 0,
+              requests: 0,
+            };
+            models[modelName] = m;
+          }
+          m.tokens.input += ms.input;
+          m.tokens.output += ms.output;
+          m.tokens.cacheRead += ms.cacheRead;
+          m.tokens.cacheWrite += ms.cacheWrite;
+          m.requests += ms.requests;
+        }
       }
     }
 
@@ -388,13 +473,15 @@ print(json.dumps(rows))
       tool: this.id,
       displayName: this.displayName,
       enabled: true,
-      available: fs.existsSync(this.getDbPath()),
-      sessions: sessionsWithUsage,
+      available: fs.existsSync(this.getDbPath()) || archivedSessions > 0,
+      sessions: sessionsWithUsage + archivedSessions,
+      archivedSessions,
       models,
       totals,
       totalTokens: sumTokenCounts(totals),
       totalCostUsd,
-      activeTimeMs: computeActiveTimeMs(allTimestamps, this.idleCapMs),
+      activeTimeMs:
+        computeActiveTimeMs(allTimestamps, this.idleCapMs) + archivedActiveTimeMs,
       lastUpdatedAt,
     };
   }

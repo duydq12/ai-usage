@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { AntigravityProvider } from './providers/antigravityProvider';
 import { ClaudeProvider } from './providers/claudeProvider';
 import { CodexProvider } from './providers/codexProvider';
+import { defaultLedgerPath, HistoryLedger } from './ledger';
 import { emptyTokenCounts } from './pricing';
 import { RustSidecarClient } from './rustClient';
 import { ModelPricing, RepoUsageSummary, ToolId, ToolUsage } from './types';
@@ -13,6 +14,8 @@ export class UsageTracker implements vscode.Disposable {
   private readonly antigravity = new AntigravityProvider();
   private readonly codex = new CodexProvider();
   private readonly rustClient = new RustSidecarClient(path.resolve(__dirname, '..'));
+  private ledgerPath = defaultLedgerPath();
+  private ledger = new HistoryLedger(this.ledgerPath);
   private remotePricing: Record<string, ModelPricing> = {};
 
   public setRemotePricing(remote: Record<string, ModelPricing>): void {
@@ -96,6 +99,11 @@ export class UsageTracker implements vscode.Disposable {
     };
     const claudeDir = cfg.get<string>('claudeProjectsDir', '');
     const antigravityDir = cfg.get<string>('antigravityDir', '');
+    const historyFile = (cfg.get<string>('historyFile', '') || '').trim() || defaultLedgerPath();
+    if (historyFile !== this.ledgerPath) {
+      this.ledgerPath = historyFile;
+      this.ledger = new HistoryLedger(this.ledgerPath);
+    }
     const idleTimeoutMinutes = Math.max(1, cfg.get<number>('idleTimeoutMinutes', 5));
 
     if (this.rustClient.isAvailable()) {
@@ -104,6 +112,7 @@ export class UsageTracker implements vscode.Disposable {
           workspaces: workspacePaths,
           claudeDir,
           antigravityDir,
+          historyFile,
           enableClaude: enabled.claude,
           enableAntigravity: enabled.antigravity,
           enableCodex: enabled.codex,
@@ -121,15 +130,16 @@ export class UsageTracker implements vscode.Disposable {
 
     const [claudeUsage, agUsage, codexUsage] = await Promise.all([
       enabled.claude
-        ? this.claude.getUsage(workspacePaths)
+        ? this.claude.getUsage(workspacePaths, this.ledger)
         : disabledTool('claude', 'Claude Code'),
       enabled.antigravity
-        ? this.antigravity.getUsage(workspacePaths)
+        ? this.antigravity.getUsage(workspacePaths, this.ledger)
         : disabledTool('antigravity', 'Antigravity'),
       enabled.codex
         ? this.codex.getUsage()
         : disabledTool('codex', 'Codex'),
     ]);
+    this.ledger.saveIfDirty();
 
     const tools: Record<ToolId, ToolUsage> = {
       claude: claudeUsage,

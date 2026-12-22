@@ -8,6 +8,7 @@ export interface RustQueryRequest {
   workspaces: string[];
   claudeDir?: string;
   antigravityDir?: string;
+  historyFile?: string;
   enableClaude: boolean;
   enableAntigravity: boolean;
   enableCodex: boolean;

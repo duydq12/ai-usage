@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { HistoryLedger, ModelSnapshot } from '../ledger';
 import {
   calculateCostUsd,
   computeActiveTimeMs,
@@ -63,26 +64,32 @@ export class ClaudeProvider implements UsageProvider {
     return path.join(os.homedir(), '.claude', 'projects');
   }
 
-  private async findMatchingProjectDirs(workspacePaths: string[]): Promise<string[]> {
+  private getCandidateProjectKeys(workspacePaths: string[]): Set<string> {
+    const keys = new Set<string>();
+    for (const ws of workspacePaths) {
+      const normalized = path.resolve(ws);
+      keys.add(normalized.replace(/[^a-zA-Z0-9-]/g, '-'));
+      keys.add(normalized.replace(/\//g, '-'));
+    }
+    return keys;
+  }
+
+  private async findMatchingProjectDirs(
+    workspacePaths: string[]
+  ): Promise<Array<{ key: string; dir: string }>> {
     const projectsDir = this.getProjectsDir();
     if (!fs.existsSync(projectsDir)) {
       return [];
     }
 
-    const candidates = new Set<string>();
-    for (const ws of workspacePaths) {
-      const normalized = path.resolve(ws);
-      // Claude Code encodes paths by replacing non-alphanumeric/non-hyphen chars with '-'
-      const encoded1 = normalized.replace(/[^a-zA-Z0-9-]/g, '-');
-      const encoded2 = normalized.replace(/\//g, '-');
-      for (const enc of [encoded1, encoded2]) {
-        const full = path.join(projectsDir, enc);
-        if (fs.existsSync(full)) {
-          candidates.add(full);
-        }
+    const candidates = new Map<string, string>();
+    for (const enc of this.getCandidateProjectKeys(workspacePaths)) {
+      const full = path.join(projectsDir, enc);
+      if (fs.existsSync(full)) {
+        candidates.set(enc, full);
       }
     }
-    return Array.from(candidates);
+    return Array.from(candidates.entries()).map(([key, dir]) => ({ key, dir }));
   }
 
   private async collectJsonlFiles(dir: string): Promise<string[]> {
@@ -205,58 +212,140 @@ export class ClaudeProvider implements UsageProvider {
   public async getWatchPaths(workspacePaths: string[]): Promise<string[]> {
     const dirs = await this.findMatchingProjectDirs(workspacePaths);
     if (dirs.length > 0) {
-      return dirs;
+      return dirs.map((d) => d.dir);
     }
     const projectsDir = this.getProjectsDir();
     return fs.existsSync(projectsDir) ? [projectsDir] : [];
   }
 
-  public async getUsage(workspacePaths: string[]): Promise<ToolUsage> {
+  public async getUsage(
+    workspacePaths: string[],
+    ledger?: HistoryLedger
+  ): Promise<ToolUsage> {
+    const projectKeys = this.getCandidateProjectKeys(workspacePaths);
     const projectDirs = await this.findMatchingProjectDirs(workspacePaths);
     const models: Record<string, ModelUsage> = {};
     const totals = emptyTokenCounts();
     const sessionFiles = new Set<string>();
+    const liveFilePaths = new Set<string>();
     const allTimestamps: number[] = [];
+    let archivedSessions = 0;
+    let archivedActiveTimeMs = 0;
     let lastUpdatedAt: string | undefined;
 
-    for (const dir of projectDirs) {
+    for (const { key: projectKey, dir } of projectDirs) {
       const files = await this.collectJsonlFiles(dir);
       for (const file of files) {
         const cache = await this.updateFileCache(file);
         if (!cache) continue;
+        liveFilePaths.add(file);
+
         if (cache.timestampsMs.length > 0) {
           allTimestamps.push(...cache.timestampsMs);
         }
-        if (cache.entries.size === 0) continue;
 
         // Top-level session files are directly under projectDir; subagents are nested
         const rel = path.relative(dir, file);
-        if (!rel.includes(path.sep)) {
-          sessionFiles.add(file);
+        const isTopLevel = !rel.includes(path.sep);
+        const needSnapshot =
+          ledger !== undefined &&
+          !ledger.isUpToDate(this.id, file, cache.byteOffset, cache.mtimeMs);
+        const snapModels: Record<string, ModelSnapshot> | undefined = needSnapshot
+          ? {}
+          : undefined;
+
+        if (cache.entries.size > 0) {
+          if (isTopLevel) {
+            sessionFiles.add(file);
+          }
+
+          if (cache.lastTimestamp && (!lastUpdatedAt || cache.lastTimestamp > lastUpdatedAt)) {
+            lastUpdatedAt = cache.lastTimestamp;
+          }
+
+          for (const entry of cache.entries.values()) {
+            let m = models[entry.model];
+            if (!m) {
+              m = {
+                model: entry.model,
+                tokens: emptyTokenCounts(),
+                totalTokens: 0,
+                costUsd: 0,
+                requests: 0,
+              };
+              models[entry.model] = m;
+            }
+
+            m.tokens.input += entry.tokens.input;
+            m.tokens.output += entry.tokens.output;
+            m.tokens.cacheRead += entry.tokens.cacheRead;
+            m.tokens.cacheWrite += entry.tokens.cacheWrite;
+            m.requests += 1;
+
+            if (snapModels) {
+              const s = (snapModels[entry.model] ??= {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                requests: 0,
+              });
+              s.input += entry.tokens.input;
+              s.output += entry.tokens.output;
+              s.cacheRead += entry.tokens.cacheRead;
+              s.cacheWrite += entry.tokens.cacheWrite;
+              s.requests += 1;
+            }
+          }
         }
 
-        if (cache.lastTimestamp && (!lastUpdatedAt || cache.lastTimestamp > lastUpdatedAt)) {
-          lastUpdatedAt = cache.lastTimestamp;
+        if (ledger && snapModels) {
+          ledger.upsert({
+            tool: this.id,
+            projectKey,
+            filePath: file,
+            isTopLevel,
+            size: cache.byteOffset,
+            mtimeMs: cache.mtimeMs,
+            models: snapModels,
+            activeTimeMs:
+              isTopLevel && cache.timestampsMs.length > 0
+                ? computeActiveTimeMs(cache.timestampsMs, this.idleCapMs)
+                : 0,
+            lastTimestamp: cache.lastTimestamp,
+            deleted: false,
+          });
         }
+      }
+    }
 
-        for (const entry of cache.entries.values()) {
-          let m = models[entry.model];
+    if (ledger) {
+      const archived = ledger.syncAndGetArchived(this.id, projectKeys, liveFilePaths);
+      for (const snap of archived) {
+        if (snap.isTopLevel && Object.keys(snap.models).length > 0) {
+          archivedSessions += 1;
+          archivedActiveTimeMs += snap.activeTimeMs || 0;
+        }
+        if (snap.lastTimestamp && (!lastUpdatedAt || snap.lastTimestamp > lastUpdatedAt)) {
+          lastUpdatedAt = snap.lastTimestamp;
+        }
+        for (const [modelName, ms] of Object.entries(snap.models)) {
+          let m = models[modelName];
           if (!m) {
             m = {
-              model: entry.model,
+              model: modelName,
               tokens: emptyTokenCounts(),
               totalTokens: 0,
               costUsd: 0,
               requests: 0,
             };
-            models[entry.model] = m;
+            models[modelName] = m;
           }
-
-          m.tokens.input += entry.tokens.input;
-          m.tokens.output += entry.tokens.output;
-          m.tokens.cacheRead += entry.tokens.cacheRead;
-          m.tokens.cacheWrite += entry.tokens.cacheWrite;
-          m.requests += 1;
+          m.tokens.input += ms.input;
+          m.tokens.output += ms.output;
+          m.tokens.cacheRead += ms.cacheRead;
+          m.tokens.cacheWrite += ms.cacheWrite;
+          m.requests += ms.requests;
         }
       }
     }
@@ -279,13 +368,18 @@ export class ClaudeProvider implements UsageProvider {
       tool: this.id,
       displayName: this.displayName,
       enabled: true,
-      available: projectDirs.length > 0 || fs.existsSync(this.getProjectsDir()),
-      sessions: sessionFiles.size,
+      available:
+        projectDirs.length > 0 ||
+        archivedSessions > 0 ||
+        fs.existsSync(this.getProjectsDir()),
+      sessions: sessionFiles.size + archivedSessions,
+      archivedSessions,
       models,
       totals,
       totalTokens: sumTokenCounts(totals),
       totalCostUsd,
-      activeTimeMs: computeActiveTimeMs(allTimestamps, this.idleCapMs),
+      activeTimeMs:
+        computeActiveTimeMs(allTimestamps, this.idleCapMs) + archivedActiveTimeMs,
       lastUpdatedAt,
     };
   }

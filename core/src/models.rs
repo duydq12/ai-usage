@@ -69,6 +69,8 @@ pub struct ToolUsage {
     pub enabled: bool,
     pub available: bool,
     pub sessions: u64,
+    #[serde(default)]
+    pub archived_sessions: u64,
     pub models: HashMap<String, ModelUsage>,
     pub totals: TokenCounts,
     pub total_tokens: u64,

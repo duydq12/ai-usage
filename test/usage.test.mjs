@@ -20,6 +20,7 @@ const {
 } = require('../out/pricing.js');
 const { ClaudeProvider } = require('../out/providers/claudeProvider.js');
 const { AntigravityProvider } = require('../out/providers/antigravityProvider.js');
+const { HistoryLedger } = require('../out/ledger.js');
 
 test('resolveModelPricing matches exact, longest prefix, and custom overrides', () => {
   const opus = resolveModelPricing('claude-opus-5-5');
@@ -199,11 +200,14 @@ test('ClaudeProvider deduplicates streaming events, includes subagents, and tail
       }) + '\n'
     );
 
+    const ledgerPath = path.join(tmp, 'history.json');
+    const ledger = new HistoryLedger(ledgerPath);
     const provider = new ClaudeProvider();
     provider.configure({ projectsDir: tmp });
 
-    const usage1 = await provider.getUsage([repoPath]);
+    const usage1 = await provider.getUsage([repoPath], ledger);
     assert.equal(usage1.sessions, 1);
+    assert.equal(usage1.archivedSessions, 0);
     assert.equal(usage1.models['claude-sonnet-5-5'].requests, 1);
     assert.equal(usage1.models['claude-sonnet-5-5'].tokens.output, 150);
     assert.equal(usage1.models['claude-opus-5'].totalTokens, 75);
@@ -228,10 +232,22 @@ test('ClaudeProvider deduplicates streaming events, includes subagents, and tail
       }) + '\n'
     );
 
-    const usage2 = await provider.getUsage([repoPath]);
+    const usage2 = await provider.getUsage([repoPath], ledger);
     assert.equal(usage2.models['claude-sonnet-5-5'].requests, 2);
     assert.equal(usage2.totalTokens, usage1.totalTokens + 30);
+    ledger.saveIfDirty();
     provider.dispose();
+
+    // Simulate Claude 30-day cleanup deleting the project directory
+    fs.rmSync(projDir, { recursive: true, force: true });
+    const freshLedger = new HistoryLedger(ledgerPath);
+    const freshProvider = new ClaudeProvider();
+    freshProvider.configure({ projectsDir: tmp });
+    const usage3 = await freshProvider.getUsage([repoPath], freshLedger);
+    assert.equal(usage3.sessions, 1);
+    assert.equal(usage3.archivedSessions, 1);
+    assert.equal(usage3.totalTokens, usage2.totalTokens);
+    freshProvider.dispose();
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -302,17 +318,32 @@ conn.commit()
       }) + '\n'
     );
 
+    const ledgerPath = path.join(tmp, 'history.json');
+    const ledger = new HistoryLedger(ledgerPath);
     const provider = new AntigravityProvider();
     provider.configure({ antigravityDir: tmp });
 
-    const usage = await provider.getUsage([repoPath]);
+    const usage = await provider.getUsage([repoPath], ledger);
     assert.equal(usage.sessions, 2);
+    assert.equal(usage.archivedSessions, 0);
     assert.equal(usage.totals.input, 1500);
     assert.equal(usage.totals.cacheRead, 2000);
     assert.equal(usage.totals.output, 400);
     assert.equal(usage.totalTokens, 3900);
     assert.ok(usage.totalCostUsd > 0);
+    ledger.saveIfDirty();
     provider.dispose();
+
+    // Simulate deleted transcript
+    fs.rmSync(path.join(tmp, 'brain', 'conv-1'), { recursive: true, force: true });
+    const freshLedger = new HistoryLedger(ledgerPath);
+    const freshProvider = new AntigravityProvider();
+    freshProvider.configure({ antigravityDir: tmp });
+    const after = await freshProvider.getUsage([repoPath], freshLedger);
+    assert.equal(after.sessions, 2);
+    assert.equal(after.archivedSessions, 1);
+    assert.equal(after.totalTokens, 3900);
+    freshProvider.dispose();
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

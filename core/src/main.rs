@@ -1,3 +1,4 @@
+use ai_usage_core::ledger::{default_ledger_path, HistoryLedger};
 use ai_usage_core::models::{
     PartialModelPricing, RepoUsageSummary, TokenCounts, ToolId, ToolUsage,
 };
@@ -28,6 +29,8 @@ enum Commands {
         claude_dir: Option<PathBuf>,
         #[arg(long)]
         antigravity_dir: Option<PathBuf>,
+        #[arg(long)]
+        history_file: Option<PathBuf>,
         #[arg(long, default_value_t = true)]
         enable_claude: bool,
         #[arg(long, default_value_t = true)]
@@ -51,6 +54,8 @@ struct ServeRequest {
     claude_dir: Option<String>,
     #[serde(default)]
     antigravity_dir: Option<String>,
+    #[serde(default)]
+    history_file: Option<String>,
     #[serde(default = "default_true")]
     enable_claude: bool,
     #[serde(default = "default_true")]
@@ -78,6 +83,7 @@ fn disabled_tool(tool: ToolId, display_name: &str) -> ToolUsage {
         enabled: false,
         available: false,
         sessions: 0,
+        archived_sessions: 0,
         models: HashMap::new(),
         totals: TokenCounts::default(),
         total_tokens: 0,
@@ -90,6 +96,7 @@ fn disabled_tool(tool: ToolId, display_name: &str) -> ToolUsage {
 fn compute_summary(
     claude: &mut ClaudeProvider,
     antigravity: &mut AntigravityProvider,
+    ledger: &mut HistoryLedger,
     workspaces: &[String],
     enable_claude: bool,
     enable_antigravity: bool,
@@ -102,17 +109,19 @@ fn compute_summary(
 
     let claude_res = if enable_claude {
         watch_paths.extend(claude.watch_paths(workspaces));
-        claude.get_usage(workspaces, pricing, idle_cap_ms)
+        claude.get_usage(workspaces, pricing, idle_cap_ms, ledger)
     } else {
         disabled_tool(ToolId::Claude, "Claude Code")
     };
 
     let ag_res = if enable_antigravity {
         watch_paths.extend(antigravity.watch_paths(workspaces));
-        antigravity.get_usage(workspaces, pricing, idle_cap_ms)
+        antigravity.get_usage(workspaces, pricing, idle_cap_ms, ledger)
     } else {
         disabled_tool(ToolId::Antigravity, "Antigravity")
     };
+
+    ledger.save_if_dirty();
 
     let codex_res = if enable_codex {
         codex_usage(true)
@@ -158,6 +167,7 @@ fn main() {
             workspaces,
             claude_dir,
             antigravity_dir,
+            history_file,
             enable_claude,
             enable_antigravity,
             enable_codex,
@@ -165,6 +175,7 @@ fn main() {
         } => {
             let mut claude = ClaudeProvider::new(claude_dir);
             let mut ag = AntigravityProvider::new(antigravity_dir);
+            let mut ledger = HistoryLedger::load(history_file.unwrap_or_else(default_ledger_path));
             let pricing: HashMap<String, PartialModelPricing> = pricing_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
@@ -173,6 +184,7 @@ fn main() {
             let summary = compute_summary(
                 &mut claude,
                 &mut ag,
+                &mut ledger,
                 &workspaces,
                 enable_claude,
                 enable_antigravity,
@@ -187,6 +199,8 @@ fn main() {
             let mut stdout = io::stdout();
             let mut claude = ClaudeProvider::new(None);
             let mut ag = AntigravityProvider::new(None);
+            let mut ledger_path = default_ledger_path();
+            let mut ledger = HistoryLedger::load(ledger_path.clone());
 
             for line in stdin.lock().lines() {
                 let Ok(line) = line else { break };
@@ -197,6 +211,13 @@ fn main() {
                 let Ok(req) = serde_json::from_str::<ServeRequest>(trimmed) else {
                     continue;
                 };
+                if let Some(custom_h) = req.history_file.filter(|s| !s.trim().is_empty()) {
+                    let next = PathBuf::from(custom_h);
+                    if next != ledger_path {
+                        ledger_path = next;
+                        ledger = HistoryLedger::load(ledger_path.clone());
+                    }
+                }
                 claude.set_projects_dir(
                     req.claude_dir
                         .filter(|s| !s.trim().is_empty())
@@ -212,6 +233,7 @@ fn main() {
                 let summary = compute_summary(
                     &mut claude,
                     &mut ag,
+                    &mut ledger,
                     &req.workspaces,
                     req.enable_claude,
                     req.enable_antigravity,

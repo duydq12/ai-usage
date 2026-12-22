@@ -372,10 +372,14 @@ function renderToolSection(
   customPricing: Record<string, Partial<ModelPricing>>,
   remotePricing: Record<string, ModelPricing>
 ): string {
+  const archivedNote =
+    tool.archivedSessions && tool.archivedSessions > 0
+      ? `, ${tool.archivedSessions} archived`
+      : '';
   const statusBadge = !tool.enabled
     ? 'Disabled'
     : tool.totalTokens > 0
-      ? `${tool.sessions} sessions · ${formatDuration(tool.activeTimeMs)}`
+      ? `${tool.sessions} sessions${archivedNote} · ${formatDuration(tool.activeTimeMs)}`
       : 'No repo usage';
 
   const models = Object.values(tool.models).sort((a, b) => b.costUsd - a.costUsd);
